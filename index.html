@@ -43,6 +43,14 @@ button:focus-visible{outline:3px solid var(--hot);outline-offset:2px}
 .sum{background:var(--panel);border:3px solid var(--line);border-radius:14px;padding:14px;margin:12px 0 18px;line-height:1.7}
 .center{text-align:center}
 @media (prefers-reduced-motion:reduce){.in{transition:none}}
+
+.online-panel{background:var(--panel);border:3px solid var(--line);border-radius:16px;padding:14px;margin:14px 0}
+.online-panel input,.online-panel select{box-sizing:border-box;width:100%;padding:12px;border:2px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink);font:inherit;margin:6px 0 12px}
+.online-actions{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.online-actions button{width:100%}
+.room-code{font-size:2rem;font-weight:900;letter-spacing:5px;text-align:center;padding:12px;background:var(--sun);color:#2a1f3d;border-radius:12px;margin:8px 0}
+#online-status{min-height:24px;font-weight:800;color:var(--muted)}
+#online-game-info{background:var(--panel);border:2px solid var(--line);border-radius:12px;padding:10px;margin:0 0 12px;text-align:center;font-weight:800}
 </style>
 </head>
 <body>
@@ -53,7 +61,32 @@ button:focus-visible{outline:3px solid var(--hot);outline-offset:2px}
   <button class="lv" data-l="easy"><span>Easy<small>6 pairs</small></span><b id="b-easy">No score yet</b></button>
   <button class="lv" data-l="medium"><span>Medium<small>8 pairs</small></span><b id="b-medium">No score yet</b></button>
   <button class="lv" data-l="hard"><span>Hard<small>12 pairs</small></span><b id="b-hard">No score yet</b></button>
+  <button class="big" id="online-open" style="margin-top:8px">Play Online · 2 Players</button>
   <p class="center" style="margin-top:20px">Best score = fewest moves.</p>
+</section>
+
+<section id="online" hidden>
+  <h2>Play Online</h2>
+  <p>Play a turn-based memory match with a friend. No account needed.</p>
+  <div class="online-panel">
+    <label for="online-name"><b>Your display name</b></label>
+    <input id="online-name" maxlength="24" placeholder="Enter a name" autocomplete="nickname">
+    <div class="online-actions">
+      <button id="create-room" class="big">Create room</button>
+      <button id="back-home">Back</button>
+    </div>
+    <p style="margin:14px 0 4px"><b>Or join a friend's room</b></p>
+    <input id="join-code" maxlength="5" placeholder="5-character room code" autocapitalize="characters">
+    <button id="join-room" class="big">Join room</button>
+    <div id="room-share" hidden>
+      <p style="margin:12px 0 4px">Share this room code with your friend:</p>
+      <div id="room-code" class="room-code"></div>
+    </div>
+    <p id="online-status" role="status">Create a room or enter a friend's code.</p>
+    <label for="online-level"><b>Match difficulty (room host chooses)</b></label>
+    <select id="online-level"><option value="easy">Easy · 6 pairs</option><option value="medium">Medium · 8 pairs</option><option value="hard">Hard · 12 pairs</option></select>
+    <button id="online-start" class="big" hidden>Start match</button>
+  </div>
 </section>
 
 <section id="game" hidden>
@@ -63,6 +96,7 @@ button:focus-visible{outline:3px solid var(--hot);outline-offset:2px}
     <div class="stat"><span>Time</span><b id="time">0:00</b></div>
     <div class="stat"><span>Pairs</span><b id="pairs">0/0</b></div>
   </div>
+  <div id="online-game-info" hidden></div>
   <div id="board"><div id="pause" hidden><div><h2>Paused</h2><p>The clock is stopped.</p><button id="resume">Resume</button></div></div></div>
   <div class="row" style="margin-top:18px">
     <button id="pause-btn">Pause</button>
@@ -87,8 +121,10 @@ var best={};
 var S={};
 var $=function(i){return document.getElementById(i)};
 var tid=null;
+var API='https://pair-up-server.gorkhanikita5.workers.dev';
+var onlineMode=false, onlineSocket=null, onlinePlayerId=null, onlineSlot=null, onlineRoom=null, onlineState=null;
 
-function show(id){['home','game','win'].forEach(function(s){$(s).hidden=(s!==id)});window.scrollTo(0,0)}
+function show(id){['home','online','game','win'].forEach(function(s){$(s).hidden=(s!==id)});window.scrollTo(0,0)}
 function fmt(s){return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')}
 function stopTimer(){if(tid){clearInterval(tid);tid=null}}
 function startTimer(){stopTimer();tid=setInterval(function(){S.secs++;$('time').textContent=fmt(S.secs)},1000)}
@@ -102,6 +138,7 @@ function renderHome(){
 }
 
 function start(level){
+  onlineMode=false;$('online-game-info').hidden=true;$('pause-btn').hidden=false;$('restart').hidden=false;$('again').hidden=false;
   stopTimer();timeouts();
   var L=LV[level];
   var deck=[];
@@ -123,6 +160,57 @@ function start(level){
   show('game');
 }
 
+function onlineStatus(message){$('online-status').textContent=message}
+function closeOnlineSocket(){if(onlineSocket){try{onlineSocket.close()}catch{}onlineSocket=null}}
+function enterOnline(){stopTimer();timeouts();closeOnlineSocket();onlineMode=true;onlinePlayerId=null;onlineSlot=null;onlineRoom=null;onlineState=null;$('room-share').hidden=true;$('online-start').hidden=true;$('join-code').value='';onlineStatus('Create a room or enter a friend\'s code.');show('online')}
+async function createOnlineRoom(){
+  var name=$('online-name').value.trim()||'Player 1';
+  onlineStatus('Creating your room…');
+  try{var r=await fetch(API+'/api/rooms',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({name:name})});var d=await r.json();if(!r.ok)throw new Error(d.error||'Could not create room.');onlineRoom=d.roomCode;onlinePlayerId=d.playerId;onlineSlot=d.slot;$('room-code').textContent=onlineRoom;$('room-share').hidden=false;connectOnline();onlineStatus('Room created. Waiting for your friend to join…');}catch(e){onlineStatus(e.message||'Connection failed. Please try again.')}
+}
+async function joinOnlineRoom(){
+  var name=$('online-name').value.trim()||'Player 2',code=$('join-code').value.trim().toUpperCase();
+  if(!/^[A-Z0-9]{5}$/.test(code)){onlineStatus('Enter the 5-character room code.');return}
+  onlineStatus('Joining room…');
+  try{var r=await fetch(API+'/api/rooms/'+code+'/join',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({name:name})});var d=await r.json();if(!r.ok)throw new Error(d.error||'Could not join room.');onlineRoom=d.roomCode;onlinePlayerId=d.playerId;onlineSlot=d.slot;$('room-code').textContent=onlineRoom;$('room-share').hidden=false;connectOnline();onlineStatus('Joined room. Connecting…');}catch(e){onlineStatus(e.message||'Could not join room.')}
+}
+function connectOnline(){
+  closeOnlineSocket();
+  var scheme=location.protocol==='https:'?'wss:':'ws:';
+  onlineSocket=new WebSocket(scheme+'//pair-up-server.gorkhanikita5.workers.dev/api/rooms/'+onlineRoom+'/ws?playerId='+encodeURIComponent(onlinePlayerId));
+  onlineSocket.onopen=function(){onlineStatus('Connected. Share the room code with your friend.');};
+  onlineSocket.onmessage=function(event){try{var msg=JSON.parse(event.data);if(msg.type==='state'){onlineState=msg.state;renderOnline();}}catch{}};
+  onlineSocket.onerror=function(){onlineStatus('Could not connect. Please refresh and try again.');};
+  onlineSocket.onclose=function(){if(onlineMode)onlineStatus('Connection closed.');};
+}
+function sendOnline(payload){if(onlineSocket&&onlineSocket.readyState===WebSocket.OPEN)onlineSocket.send(JSON.stringify(payload))}
+function renderOnline(){
+  if(!onlineState)return;
+  var p=onlineState.players||[],names=p.map(function(x){return x.name});
+  if(onlineState.status==='waiting'){
+    show('online');$('online-start').hidden=!(onlineSlot===0&&p.length===2);
+    onlineStatus(p.length===2?'Both players are here. Host can start the match.':'Waiting for player 2…');
+    return;
+  }
+  if(onlineState.status==='playing'){
+    stopTimer();$('online-start').hidden=true;show('game');$('online-game-info').hidden=false;
+    $('online-game-info').textContent=names.join('  vs  ')+' · '+(onlineState.turn===onlineSlot?'Your turn':'Waiting for '+(names[onlineState.turn]||'opponent'));
+    $('pause-btn').hidden=true;$('restart').hidden=true;$('pause').hidden=true;
+    $('moves').textContent=(onlineState.moves||[0,0]).reduce(function(a,b){return a+b},0);
+    $('time').textContent='ONLINE';$('pairs').textContent=(onlineState.matched||[]).length/2+'/'+(onlineState.deck||[]).length/2;
+    var deck=onlineState.deck||[],board=$('board'),cards=board.querySelectorAll('.card');
+    if(cards.length!==deck.length){Array.prototype.slice.call(cards).forEach(function(c){c.remove()});board.style.setProperty('--cols',deck.length===12?3:4);deck.forEach(function(e,i){var c=document.createElement('button');c.className='card';c.dataset.i=i;c.setAttribute('aria-label','Card '+(i+1));c.innerHTML='<div class="in"><div class="b"></div><div class="f">'+e+'</div></div>';c.addEventListener('click',function(){if(onlineState&&onlineState.turn===onlineSlot)sendOnline({type:'flip',index:i})});board.appendChild(c)});cards=board.querySelectorAll('.card');}
+    Array.prototype.forEach.call(cards,function(c,i){c.classList.remove('up','done','bad');if((onlineState.matched||[]).includes(i))c.classList.add('done');else if((onlineState.revealed||[]).includes(i))c.classList.add('up');});
+    return;
+  }
+  if(onlineState.status==='finished'){
+    stopTimer();$('online-game-info').hidden=true;$('pause-btn').hidden=false;$('restart').hidden=false;
+    $('again').hidden=true;$('newbest').hidden=true;$('stars').textContent='🏆';
+    $('sum').innerHTML='<b>'+onlineState.winner+'</b> wins!<br>'+names[0]+': '+onlineState.scores[0]+' pairs<br>'+names[1]+': '+onlineState.scores[1]+' pairs<br>Total moves: '+onlineState.moves.reduce(function(a,b){return a+b},0);
+    show('win');
+  }
+}
+function backOnline(){stopTimer();closeOnlineSocket();onlineMode=false;$('online-game-info').hidden=true;$('pause-btn').hidden=false;$('restart').hidden=false;$('again').hidden=false;goHome()}
 function flip(i,el){
   if(S.lock||S.paused||el.classList.contains('up')||el.classList.contains('done'))return;
   if(!S.started){S.started=true;startTimer()}
@@ -145,6 +233,7 @@ function flip(i,el){
 }
 
 function win(){
+  $('again').hidden=false;
   stopTimer();
   var n=LV[S.level].n,m=S.moves;
   var st=m<=n*1.6?3:(m<=n*2.4?2:1);
@@ -166,13 +255,19 @@ function setPause(p){
 function goHome(){stopTimer();timeouts();S.lock=false;renderHome();show('home')}
 
 document.querySelectorAll('.lv').forEach(function(b){b.addEventListener('click',function(){start(b.dataset.l)})});
-$('home-btn').addEventListener('click',goHome);
-$('menu').addEventListener('click',goHome);
+$('home-btn').addEventListener('click',function(){if(onlineMode)backOnline();else goHome()});
+$('menu').addEventListener('click',function(){if(onlineMode)backOnline();else goHome()});
 $('again').addEventListener('click',function(){start(S.level)});
 $('restart').addEventListener('click',function(){start(S.level)});
 $('pause-btn').addEventListener('click',function(){setPause(!S.paused)});
 $('resume').addEventListener('click',function(){setPause(false)});
 document.addEventListener('visibilitychange',function(){if(document.hidden&&S.started&&!S.paused&&!$('game').hidden)setPause(true)});
+$('online-open').addEventListener('click',enterOnline);
+$('back-home').addEventListener('click',backOnline);
+$('create-room').addEventListener('click',createOnlineRoom);
+$('join-room').addEventListener('click',joinOnlineRoom);
+$('online-start').addEventListener('click',function(){sendOnline({type:'start',difficulty:$('online-level').value})});
+$('join-code').addEventListener('input',function(){this.value=this.value.toUpperCase().replace(/[^A-Z0-9]/g,'').slice(0,5)});
 renderHome();
 })();
 </script>
