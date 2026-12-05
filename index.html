@@ -138,6 +138,7 @@ function renderHome(){
 }
 
 function start(level){
+  onlineMode=false;$('online-game-info').hidden=true;$('pause-btn').hidden=false;$('restart').hidden=false;$('again').hidden=false;
   stopTimer();timeouts();
   var L=LV[level];
   var deck=[];
@@ -209,7 +210,7 @@ function renderOnline(){
     show('win');
   }
 }
-function backOnline(){stopTimer();closeOnlineSocket();onlineMode=false;goHome()}
+function backOnline(){stopTimer();closeOnlineSocket();onlineMode=false;$('online-game-info').hidden=true;$('pause-btn').hidden=false;$('restart').hidden=false;$('again').hidden=false;goHome()}
 function flip(i,el){
   if(S.lock||S.paused||el.classList.contains('up')||el.classList.contains('done'))return;
   if(!S.started){S.started=true;startTimer()}
@@ -232,6 +233,7 @@ function flip(i,el){
 }
 
 function win(){
+  $('again').hidden=false;
   stopTimer();
   var n=LV[S.level].n,m=S.moves;
   var st=m<=n*1.6?3:(m<=n*2.4?2:1);
